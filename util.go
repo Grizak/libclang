@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"unsafe"
 )
@@ -34,7 +35,7 @@ func clangResourceDir() (string, error) {
 	if resDir == "" {
 		return "", errors.New("no output when getting clang resource dir")
 	}
-	if !strings.HasPrefix(resDir, "/") {
+	if !filepath.IsAbs(resDir) {
 		return "", fmt.Errorf("expected clang resource dir to start with '/', but it %s", resDir)
 	}
 
