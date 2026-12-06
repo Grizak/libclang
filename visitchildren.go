@@ -1,19 +1,26 @@
 package libclang
 
 /*
+#include <stdint.h>
 #include <clang-c/Index.h>
 
-enum CXChildVisitResult visitChildrenCallback(CXCursor cursor, CXCursor parent, CXClientData client_data);
+// Implemented in Go (see //export below).
+enum CXChildVisitResult goVisitChildrenCallback(CXCursor cursor, CXCursor parent, uintptr_t id);
 
-static void visitChildren(CXCursor parent, CXClientData client_data) {
-	clang_visitChildren(parent, visitChildrenCallback, client_data);
+// clang passes CXClientData (void*). Convert it to uintptr_t immediately so
+// Go never sees the callback ID typed as a pointer.
+static enum CXChildVisitResult visitChildrenTrampoline(CXCursor cursor, CXCursor parent, CXClientData data) {
+	return goVisitChildrenCallback(cursor, parent, (uintptr_t)data);
 }
 
+// The ID crosses into C as uintptr_t and is cast to CXClientData only here.
+static void visitChildrenC(CXCursor parent, uintptr_t id) {
+	clang_visitChildren(parent, visitChildrenTrampoline, (CXClientData)id);
+}
 */
 import "C"
 
 import (
-	"runtime"
 	"sync"
 )
 
@@ -26,49 +33,52 @@ const ChildVisit_Recurse = ChildVisitResult(C.CXChildVisit_Recurse)
 type childVisitCallback func(cursor C.CXCursor, parent C.CXCursor) C.enum_CXChildVisitResult
 type ChildVisitCallback func(cursor Cursor, parent Cursor) ChildVisitResult
 
-var childVisitCallbackId int
-var childVisitCallbackInstanceMap = make(map[int]childVisitCallback)
-var childVisitCallbackLock sync.Mutex
+var (
+	childVisitCallbackLock   sync.Mutex
+	childVisitCallbackNextId uintptr
+	childVisitCallbackMap    = make(map[uintptr]childVisitCallback)
+)
 
-func getChildVisitCallbackForId(data C.CXClientData) childVisitCallback {
+// registerChildVisitCallback stores cb and returns an ID that is safe to pass
+// through C as a plain integer.
+func registerChildVisitCallback(cb childVisitCallback) uintptr {
 	childVisitCallbackLock.Lock()
 	defer childVisitCallbackLock.Unlock()
 
-	return childVisitCallbackInstanceMap[int(uintptr(data))]
+	childVisitCallbackNextId++
+	childVisitCallbackMap[childVisitCallbackNextId] = cb
+	return childVisitCallbackNextId
 }
 
-func getChildVisitCallbackId(cb childVisitCallback) C.CXClientData {
+func unregisterChildVisitCallback(id uintptr) {
 	childVisitCallbackLock.Lock()
 	defer childVisitCallbackLock.Unlock()
 
-	childVisitCallbackId++
-	childVisitCallbackInstanceMap[childVisitCallbackId] = cb
-
-	return intToCXClientData(childVisitCallbackId)
+	delete(childVisitCallbackMap, id)
 }
 
-//export visitChildrenCallback
-func visitChildrenCallback(cursor C.CXCursor, parent C.CXCursor, data C.CXClientData) C.enum_CXChildVisitResult {
-	var pinner runtime.Pinner
-	pinner.Pin(&cursor)
-	pinner.Pin(&parent)
-	defer pinner.Unpin()
+func lookupChildVisitCallback(id uintptr) childVisitCallback {
+	childVisitCallbackLock.Lock()
+	defer childVisitCallbackLock.Unlock()
 
-	cb := getChildVisitCallbackForId(data)
+	return childVisitCallbackMap[id]
+}
+
+//export goVisitChildrenCallback
+func goVisitChildrenCallback(cursor C.CXCursor, parent C.CXCursor, id C.uintptr_t) C.enum_CXChildVisitResult {
+	cb := lookupChildVisitCallback(uintptr(id))
 	return cb(cursor, parent)
 }
 
 func visitChildren(cursor C.CXCursor, cb childVisitCallback) {
-	C.visitChildren(cursor, getChildVisitCallbackId(cb))
+	id := registerChildVisitCallback(cb)
+	defer unregisterChildVisitCallback(id)
+
+	C.visitChildrenC(cursor, C.uintptr_t(id))
 }
 
 func VisitChildren(cursor Cursor, cb ChildVisitCallback) {
 	visitChildren(cursor.c(), func(cursor, parent C.CXCursor) C.enum_CXChildVisitResult {
-		var pinner runtime.Pinner
-		pinner.Pin(&cursor)
-		pinner.Pin(&parent)
-		defer pinner.Unpin()
-
 		// Ignore children that are in system headers.
 		// May want to make this configurable in the future.
 		loc := C.clang_getCursorLocation(cursor)
