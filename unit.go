@@ -1,7 +1,12 @@
 package libclang
 
 // #include <stdlib.h>
+// #include <stdint.h>
 // #include <clang-c/Index.h>
+// static void translationUnitCursor(CXTranslationUnit u, int *kind, int *xdata, uintptr_t *d0, uintptr_t *d1, uintptr_t *d2) {
+//     CXCursor c = clang_getTranslationUnitCursor(u); *kind = c.kind; *xdata = c.xdata;
+//     *d0 = (uintptr_t)c.data[0]; *d1 = (uintptr_t)c.data[1]; *d2 = (uintptr_t)c.data[2];
+// }
 import "C"
 
 import (
@@ -52,7 +57,10 @@ func ParseUnit(sourceFilepath string) (Unit, error) {
 }
 
 func (u Unit) Cursor() Cursor {
-	return Cursor(C.clang_getTranslationUnitCursor(u.c))
+	var kind, xdata C.int
+	var d0, d1, d2 C.uintptr_t
+	C.translationUnitCursor(u.c, &kind, &xdata, &d0, &d1, &d2)
+	return makeCursor(kind, xdata, d0, d1, d2)
 }
 
 func (u Unit) Destroy() {
